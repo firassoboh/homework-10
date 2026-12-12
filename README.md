@@ -1,20 +1,8 @@
 # homework-10
 
-# Enterprise Infrastructure Security — Lab Report (Tasks 2 & 4)
-
-## Overview
-This repository documents the implementation and verification of core infrastructure hardening mechanisms on a **Debian Linux** server, focusing on:
-* **Perimeter & Web Application Protection:** Deploying an **Nginx Reverse Proxy** with **SSL/TLS termination**, HTTP-to-HTTPS redirection, and **HSTS**.
-* **Access Minimization & Automated Remediation:** Auditing and automatically restoring critical system file permissions using a scheduled **Bash + Cron** security script.
-
----
 
 ## Task 2: Nginx Reverse Proxy with SSL Termination & HSTS
 
-### Objective
-Configure **Nginx** as a secure reverse proxy in front of an internal local web service (`127.0.0.1:8080`) using a self-signed SSL/TLS certificate, enforcing HTTPS redirects and **HTTP Strict Transport Security (HSTS)** headers.
-
-### Implementation Steps
 
 #### 1. Backend Web Service Setup
 A lightweight internal HTTP service was started locally on `127.0.0.1:8080` so that it is inaccessible directly from external networks and reachable only through the reverse proxy:
@@ -75,8 +63,8 @@ Using `curl`, the HTTPS endpoint was tested to confirm valid TLS termination, pr
 curl -k -I https://localhost
 curl -k https://localhost
 ```
-> **Screenshot:**  
-> ![Task 2 Nginx SSL and HSTS Verification](screenshots/task2_nginx_ssl_hsts.png)
+
+
 
 ---
 
@@ -141,4 +129,131 @@ Dec 06 15:39:26 debian PERM-MONITOR[3724]: ALERT: Insecure permissions (777) det
 
 ---
 
-2. **Continuous Configuration Integrity:** Automated hourly permission checks enforce the principle of **Least Privilege** and prevent privilege escalation caused by accidental misconfigurations or tampering on critical OS files.
+
+## Task 1: Enterprise Network Infrastructure Architecture (E-Commerce Platform)
+
+
+### Architecture Diagram
+> **Diagram:**  
+
+
+
+                        [ PUBLIC INTERNET ]
+                                 │
+                       ┌─────────▼─────────┐
+                       │   EDGE FIREWALL   │  (Filters external traffic)
+                       └───┬─────┬─────┬───┘
+         ┌─────────────────┘     │     └─────────────────┐
+         ▼                       ▼                       ▼
+┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐
+│   VLAN 10: DMZ  │     │  VPN GATEWAY    │     │ VLAN 99: GUEST  │
+│ - Nginx Reverse │     │ (Remote Staff   │     │ (Isolated Wi-Fi │
+│   Proxy + WAF   │     │  & Admins)      │     │  Internet Only) │
+│ - Public Web    │     └────────┬────────┘     └─────────────────┘
+└────────┬────────┘              │
+         │              ┌────────▼────────┐
+         │              │  BASTION HOST   │  (Jump server w/ SSH keys + MFA)
+         │              └────────┬────────┘
+         │                       │
+         └───────────┬───────────┘
+                     ▼
+           ┌───────────────────┐
+           │ INTERNAL FIREWALL │  (Enforces Zero Trust / Segmentation)
+           └─┬───────┬───────┬─┘
+     ┌───────┘       │       └───────┐
+     ▼               ▼               ▼
+┌──────────┐   ┌───────────┐   ┌───────────┐
+│ VLAN 20: │   │ VLAN 30:  │   │ VLAN 40:  │
+│  STAFF   │   │  SERVERS  │   │  BACKUP   │
+│ - Office │   │ - App Srv │   │ - Offline │
+│   PCs    │   │ - DB Srv  │   │   NAS /   │
+│ - 802.1X │   │ - AD / DC │   │ Immutable │
+└──────────┘   └───────────┘   └───────────┘
+```
+
+### Security Zones & Component Breakdown
+
+| Network Zone / Component | Role & Security Purpose |
+| :--- | :--- |
+| **Edge & Internal Firewalls** | Multi-tiered traffic filtering enforcing strict inter-VLAN access rules and blocking unauthorized external connections. |
+| **DMZ (`VLAN 10`)** | Hosts public-facing services (**Nginx Reverse Proxy + WAF**, storefront frontend) isolated from internal servers so a web compromise cannot directly reach databases. |
+| **Corporate Staff (`VLAN 20`)** | Internal employee workstations protected with **IEEE 802.1X** port authentication and restricted from direct administrative access to production servers. |
+| **Core Servers (`VLAN 30`)** | Houses critical backend services (databases, payment/order microservices, Active Directory Domain Controllers) accessible only through controlled application ports or the Bastion Host. |
+| **Backup Segment (`VLAN 40`)** | Isolated, immutable backup storage restricted strictly to scheduled backup agents to prevent ransomware encryption. |
+| **VPN & Bastion Host** | Remote administrators authenticate via **VPN + MFA** into a hardened **Bastion Host** (jump server using SSH keys and session logging) before managing internal servers. |
+| **Guest Wi-Fi (`VLAN 99`)** | Completely isolated visitor wireless segment with outbound internet access only and zero routing to internal corporate VLANs. |
+
+---
+
+## Task 3: Centralized `rsyslog` Collection & Automated Attacker Blocking
+
+
+### Lab Topology (`NatNetwork` — `10.0.2.0/24`)
+
+| Hostname | IP Address | Role |
+| :--- | :--- | :--- |
+| `logserver` | `10.0.2.3` | Central `rsyslog` collector & automated incident response node |
+| `Client1` | `10.0.2.5` | Monitored client server / simulated attack source |
+| `client2` | `10.0.2.6` | Monitored client server (SSH target) |
+
+### Implementation Steps
+
+#### 1. Central Log Reception Setup (`logserver` — `10.0.2.3`)
+Enabled TCP log reception on port `514` (`/etc/rsyslog.d/05-tcp.conf`) and routed incoming remote logs into `/var/log/remote_auth.log` (`/etc/rsyslog.d/10-remote.conf`):
+```bash
+printf 'module(load="imtcp")\ninput(type="imtcp" port="514")\n' | sudo tee /etc/rsyslog.d/05-tcp.conf
+echo 'if $fromhost-ip != "127.0.0.1" then /var/log/remote_auth.log' | sudo tee /etc/rsyslog.d/10-remote.conf
+sudo iptables -I INPUT -s 10.0.2.0/24 -p tcp --dport 514 -j ACCEPT
+```
+
+#### 2. Client Log Forwarding (`Client1` & `client2`)
+Configured both client VMs to forward all syslog events reliably over TCP (`@@`) to `10.0.2.3:514` (`/etc/rsyslog.d/90-forward.conf`):
+```bash
+echo '*.* @@10.0.2.3:514' | sudo tee /etc/rsyslog.d/90-forward.conf
+sudo systemctl restart rsyslog
+```
+
+#### 3. Automated Response Script & `omprog` Trigger (`logserver`)
+Created `/usr/local/bin/block_ip.sh` to parse attacker IPv4 addresses from `"Failed password"` log events, drop their traffic in `iptables`, and append them to `/etc/hosts.deny`:
+```bash
+#!/bin/bash
+while read -r LOG_LINE; do
+    IP=$(echo "$LOG_LINE" | grep -oE 'from ([0-9]{1,3}\.){3}[0-9]{1,3}' | awk '{print $2}')
+
+    if [ -n "$IP" ]; then
+        if ! iptables -C INPUT -s "$IP" -j DROP 2>/dev/null; then
+            iptables -I INPUT -s "$IP" -j DROP
+            echo "ALL: $IP" >> /etc/hosts.deny
+            logger -t AUTO-BLOCK "Blocked attacker IP $IP due to Failed password"
+        fi
+    fi
+done
+```
+Hooked the script into `rsyslog` via `/etc/rsyslog.d/20-autoblock.conf`:
+```text
+module(load="omprog")
+
+if ($msg contains "Failed password") then {
+    action(type="omprog" binary="/usr/local/bin/block_ip.sh")
+}
+```
+```bash
+sudo chmod +x /usr/local/bin/block_ip.sh
+sudo rsyslogd -N1 && sudo systemctl restart rsyslog
+```
+
+### Verification & Results
+To test real-time detection and response, a failed SSH login (`ssh fakeuser@10.0.2.6`) was initiated from `Client1` (`10.0.2.5`) against `client2` (`10.0.2.6`). `client2` forwarded the authentication failure log to `logserver`, which automatically triggered `block_ip.sh`.
+
+```bash
+sudo iptables -L INPUT -n | head -n 5
+tail -n 3 /etc/hosts.deny
+sudo journalctl -t AUTO-BLOCK --no-pager
+```
+
+**Observed Log & Firewall Output:**
+```text
+Dec 06 17:27:35 logserver AUTO-BLOCK[3515]: Blocked attacker IP 10.0.2.5 due to Failed password
+```
+
+
